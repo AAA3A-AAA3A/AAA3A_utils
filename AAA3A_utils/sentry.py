@@ -9,6 +9,7 @@ import re
 from uuid import uuid4
 
 import sentry_sdk
+from sentry_sdk.scope import use_scope
 
 from redbot.core import __version__ as red_version
 from redbot.core.utils.common_filters import INVITE_URL_RE
@@ -106,7 +107,8 @@ class SentryHelper:
         self.display_sentry_manual_command: bool = None
         self.send_reminders: bool = True
         self.uuid: str | None = None
-        self.hubs: dict[str, sentry_sdk.Hub] = {}
+        # One scope (holding its own client) per cog. `sentry_sdk.Hub` was removed in sentry-sdk 3.
+        self.scopes: dict[str, sentry_sdk.Scope] = {}
 
         self.config: Config = cog.config
         self.sentry_global: dict[
@@ -153,9 +155,11 @@ class SentryHelper:
     async def periodic_session_restart(self) -> None:
         if not self.sentry_enabled:
             return
-        for hub in self.hubs.values():
-            hub.end_session()
-            hub.start_session()
+        for scope in self.scopes.values():
+            # A scope reports to the client of the *active* scope, so make it the active one.
+            with use_scope(scope):
+                scope.end_session()
+                scope.start_session()
 
     async def send_command_error(
         self,
@@ -168,8 +172,8 @@ class SentryHelper:
                 return None
             if not manually and not self.sentry_enabled:
                 return False
-            hub = await self.get_sentry_hub(ctx.cog)
-            if hub is None:
+            scope = await self.get_sentry_scope(ctx.cog)
+            if scope is None:
                 return None
             if isinstance(error, commands.CommandInvokeError):
                 if isinstance(ctx.command, discord.ext.commands.HybridCommand):
@@ -181,18 +185,26 @@ class SentryHelper:
             else:
                 return False
             message = f"Error in {_type} command '{ctx.command.qualified_name}'."
-            with hub:
-                hub.add_breadcrumb(category="command", message=message)
-                hub.scope.set_extra("user_permissions", ctx.permissions)
-                hub.scope.set_extra("user_permissions_dict", dict(ctx.permissions))
-                hub.scope.set_extra("bot_permissions", ctx.bot_permissions)
-                hub.scope.set_extra("bot_permissions_dict", dict(ctx.bot_permissions))
+            extras = {
+                "user_permissions": ctx.permissions,
+                "user_permissions_dict": dict(ctx.permissions),
+                "bot_permissions": ctx.bot_permissions,
+                "bot_permissions_dict": dict(ctx.bot_permissions),
+            }
+            try:
+                e = error.original  # type:ignore
+            except AttributeError:
+                e = error
+            # Making the scope the active one is what routes the event to this cog's own client.
+            with use_scope(scope):
+                scope.add_breadcrumb(category="command", message=message)
+                for key, value in extras.items():
+                    scope.set_extra(key, value)
                 try:
-                    e = error.original  # type:ignore
-                except AttributeError:
-                    e = error
-                event_id = hub.capture_exception(e)
-                hub.scope._extras.clear()
+                    event_id = scope.capture_exception(e)
+                finally:
+                    for key in extras:
+                        scope.remove_extra(key)
             return event_id
         except Exception as e:
             if manually:
@@ -290,8 +302,9 @@ class SentryHelper:
         await self.config.sentry.sentry_enabled.set(True)
         self.sentry_enabled = True
         self.dont_send_reminders = False
-        for hub in self.hubs.values():
-            hub.start_session()
+        for scope in self.scopes.values():
+            with use_scope(scope):
+                scope.start_session()
 
     async def disable_sentry(self) -> None:
         """Enable Sentry telemetry and error reporting."""
@@ -299,24 +312,28 @@ class SentryHelper:
         self.sentry_enabled = False
         self.dont_send_reminders = True
 
-        for hub in self.hubs.values():
-            hub.end_session()
+        for scope in self.scopes.values():
+            with use_scope(scope):
+                scope.end_session()
 
-    async def get_sentry_hub(
+    async def get_sentry_scope(
         self,
         cog: commands.Cog,
         force: bool | None = False,
-    ) -> sentry_sdk.Hub:
-        """Get a Sentry Hub and Client for a DSN. Each cog should have it's own hub.
+    ) -> sentry_sdk.Scope:
+        """Get a Sentry Scope, with its own Client, for a cog. Each cog has its own.
+
+        Use it with `use_scope(scope)`: the active scope decides which client gets the
+        events, breadcrumbs and sessions.
         Returns
         -------
-        Hub
-            A Sentry Hub with a Client
+        Scope
+            A Sentry Scope with a Client
         """
         if not self.ready.is_set():
             await self.ready.wait()
-        if cog.qualified_name in self.hubs and not force:
-            return self.hubs[cog.qualified_name]
+        if cog.qualified_name in self.scopes and not force:
+            return self.scopes[cog.qualified_name]
         if getattr(cog, "__version__", None) is None and getattr(cog, "__commit__", None) is None:
             try:
                 _nb_commits, version, commit = await CogsUtils.get_cog_version(
@@ -349,7 +366,7 @@ class SentryHelper:
             server_name="[EXPUNGED]",
         )
 
-        scope = sentry_sdk.Scope()
+        scope = sentry_sdk.Scope(client=client)
         scope.set_tag("cog_name", cog.qualified_name)
         scope.set_tag("cog_version", getattr(cog, "__version__", 1.0))
         scope.set_tag("cog_commit", getattr(cog, "__commit__", ""))
@@ -357,26 +374,26 @@ class SentryHelper:
         scope.set_tag("dpy_release", discord.__version__)
         scope.set_user({"id": self.uuid})
 
-        hub = sentry_sdk.Hub(client, scope)
-        self.hubs[cog.qualified_name] = hub
+        self.scopes[cog.qualified_name] = scope
 
-        hub.start_session()
-        return hub
+        with use_scope(scope):
+            scope.start_session()
+        return scope
 
-    async def cog_unload(self, cog: commands.Cog) -> sentry_sdk.Hub:
-        """Close the linked Sentry Hub.
+    async def cog_unload(self, cog: commands.Cog) -> sentry_sdk.Scope | None:
+        """Close the linked Sentry Scope and its Client.
         Returns
         -------
-        Hub
-            A Sentry Hub closed
+        Scope
+            The Sentry Scope that was closed
         """
-        hub = self.hubs.get(cog.qualified_name, None)
-        if hub is None:
+        scope = self.scopes.pop(cog.qualified_name, None)
+        if scope is None:
             return None
-        hub.end_session()
-        hub.client.close()
-        del self.hubs[cog.qualified_name]
-        return hub
+        with use_scope(scope):
+            scope.end_session()
+        scope.client.close()
+        return scope
 
     async def maybe_send_owners(self, cog: commands.Cog) -> None:
         if not self.ready.is_set():

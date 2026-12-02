@@ -19,7 +19,7 @@ dependencies = [
     "aiohttp",
     "colorama",
     "rich",
-    "sentry_sdk",
+    "sentry_sdk>=2.0.0",
 ]
 
 [project.urls]
