@@ -9,7 +9,7 @@ import re
 from uuid import uuid4
 
 import sentry_sdk
-from sentry_sdk.scope import use_scope
+from sentry_sdk.scope import use_isolation_scope, use_scope
 
 from redbot.core import __version__ as red_version
 from redbot.core.utils.common_filters import INVITE_URL_RE
@@ -196,7 +196,8 @@ class SentryHelper:
             except AttributeError:
                 e = error
             # Making the scope the active one is what routes the event to this cog's own client.
-            with use_scope(scope):
+            # The empty isolation scope keeps the application's tags and breadcrumbs out.
+            with use_isolation_scope(sentry_sdk.Scope()), use_scope(scope):
                 scope.add_breadcrumb(category="command", message=message)
                 for key, value in extras.items():
                     scope.set_extra(key, value)
