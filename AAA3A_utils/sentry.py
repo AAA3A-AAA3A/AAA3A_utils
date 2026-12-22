@@ -32,9 +32,9 @@ SENTRY_DSN = (
 # This is copied from the source code, but maybe true soon.
 """ # SENTRY IS OPT-IN
 #
-# When a bot owner installes their first cog of mine, they will recieve a DM asking if they would
+# When a bot owner installs their first cog of mine, they will receive a DM asking if they would
 # like to start sending basic session data and error reporting, which applies to all of my cogs.
-# They will then recieve a DM reminding then of their choice whenever they install one of my cogs.
+# They will then receive a DM reminding them of their choice whenever they install one of my cogs.
 #
 # There are two types of messages sent to owners: "master" and "reminder":
 # - The "master" message is the first message to the owner when they first load one of my cogs.

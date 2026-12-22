@@ -622,14 +622,14 @@ class SharedCog(Cog, name="AAA3A_utils"):
         cross_emoji = "❌" if use_emojis else False
 
         ##################################################
-        os_table = Table("Key", "Value", title="Host machine informations")
+        os_table = Table("Key", "Value", title="Host machine information")
         os_table.add_row("OS version", str(osver))
         os_table.add_row("Python executable", str(python_executable))
         os_table.add_row("Python version", str(pyver))
         os_table.add_row("Pip version", str(pipver))
         raw_os_table_str = CogsUtils.no_colour_rich_markup(os_table)
         ##################################################
-        red_table = Table("Key", "Value", title="Red instance informations")
+        red_table = Table("Key", "Value", title="Red instance information")
         red_table.add_row("Red version", str(redver))
         red_table.add_row("Discord.py version", str(dpy_version))
         red_table.add_row("Instance name", data_manager.instance_name())
